@@ -521,13 +521,15 @@
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="mn-proctor.js"></script>
+<script src="sheetwise-core.js?v=sasw1"></script>
+<script src="sa-sw-portal.js?v=sasw1"></script>
 <script src="mn-selfstudy.js"></script>
 <script>
 /* ====================================================================
    CONFIG
    ==================================================================== */
 var SUPABASE_URL = 'https://qgelvmefyexyzpwqupev.supabase.co';
-var SA_BUILD = 'gametheory-2026-10-pvname';
+var SA_BUILD = 'gametheory-2026-12-sheetwise';
 var SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFnZWx2bWVmeWV4eXpwd3F1cGV2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA0NDY5ODAsImV4cCI6MjA5NjAyMjk4MH0.AR55GBLefKHfs9ncWWzEFks_VISPjJtbW8SezyjM3lc';
 var sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 // Shared MacroNations proctoring engine. Point it at StrategyArena's existing
@@ -4495,7 +4497,7 @@ function openSubmissions(asgId, title, points){
 
 function renderExams(host){
   if(!needCourse(host)){ return; }
-  host.innerHTML='<div style="margin-bottom:16px;display:flex;gap:10px;flex-wrap:wrap;"><button class="btn btn-primary" id="newExamBtn">+ Assemble exam</button><button class="btn btn-ghost" id="libBtn">\uD83D\uDCDA Use a ready-made exam</button><button class="btn btn-ghost" id="quizDlBtn">\u23F0 Quiz deadlines</button></div><div id="examList">'+loadingCard()+'</div>';
+  host.innerHTML='<div style="margin-bottom:16px;display:flex;gap:10px;flex-wrap:wrap;"><button class="btn btn-primary" id="newExamBtn">+ Assemble exam</button><button class="btn btn-ghost" id="libBtn">\uD83D\uDCDA Use a ready-made exam</button><button class="btn btn-ghost" id="quizDlBtn">\u23F0 Quiz deadlines</button></div><div id="examList">'+loadingCard()+'</div><div id="paperExamList" style="margin-top:22px;"></div>';
   $('newExamBtn').addEventListener('click', function(){ openAssembler(); });
   $('libBtn').addEventListener('click', function(){ openExamLibrary(); });
   $('quizDlBtn').addEventListener('click', function(){ openQuizDeadlines(); });
@@ -4560,9 +4562,57 @@ function openQuizDeadlines(){
   });
 }
 
+// Paper exams: sa_exams rows with is_manual = true. Printed, scanned and graded
+// with Sheetwise (sa-sw-portal.js); results land in sa_attempts like an online
+// sitting, so the gradebook counts them as that course's Midterm or Final.
+function loadPaperExams(all){
+  var host=$('paperExamList'); if(!host || !State.teachCourseId){ return; }
+  var cid=State.teachCourseId;
+  var paper=(all||[]).filter(function(e){ return e.is_manual; });
+  var onlinePub={}; (all||[]).forEach(function(e){ if(!e.is_manual && e.is_published){ onlinePub[e.kind]=true; } });
+  var h='<h3 style="font-size:18px;margin:0 0 4px;">Paper exams</h3>'+
+    '<div style="font-size:12.5px;color:var(--text-muted);margin-bottom:10px;">Exams given in person. <b>Bubble sheets</b> prints answer sheets (questions come from any exam above, published or not), reads the scans and grades them. Results count as this course&rsquo;s <b>Midterm</b> or <b>Final</b>.</div>'+
+    '<div class="card" style="margin-bottom:10px;"><div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;">'+
+      '<div class="field" style="margin:0;flex:1;min-width:180px;"><label>New paper exam</label><input id="peName" placeholder="e.g. Final exam (in person)"></div>'+
+      '<div class="field" style="margin:0;"><label>Counts as</label><select id="peKind"><option value="midterm">Midterm</option><option value="final">Final</option></select></div>'+
+      '<button class="btn btn-primary btn-sm" id="peAdd">Add paper exam</button></div><div id="peMsg" class="msg"></div></div>';
+  if(paper.length){
+    h+='<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Paper exam</th><th>Counts as</th><th>Points</th><th></th></tr></thead><tbody>';
+    paper.forEach(function(e){
+      var clash=onlinePub[e.kind] ? '<div style="font-size:11.5px;color:#FBBF24;margin-top:2px;">A published online '+esc(e.kind)+' also exists. The gradebook counts one '+esc(e.kind)+'; unpublish the one you are not using.</div>' : '';
+      h+='<tr><td>'+esc(e.title)+clash+'</td><td><span class="tag violet">'+esc(e.kind)+'</span></td><td>'+esc(e.total_points||0)+'</td>'+
+        '<td class="inline-actions"><button class="btn btn-primary btn-sm" data-pebubble="'+e.id+'" data-petitle="'+esc(e.title)+'" title="Print per-student bubble sheets, scan them, and grade automatically">Bubble sheets</button>'+
+        '<button class="btn btn-danger btn-sm" data-pedel="'+e.id+'">Delete</button></td></tr>';
+    });
+    h+='</tbody></table></div>';
+  }
+  host.innerHTML=h;
+  $('peAdd').addEventListener('click', function(){
+    var name=($('peName').value||'').trim(), m=$('peMsg');
+    if(!name){ m.textContent='Enter a name.'; m.className='msg err'; m.style.display='block'; return; }
+    $('peAdd').disabled=true;
+    sb.from('sa_exams').insert({ course_id:cid, kind:$('peKind').value, title:name, is_manual:true, is_published:true, item_ids:[], total_points:0 }).then(function(r){
+      $('peAdd').disabled=false;
+      if(r.error){ m.textContent=r.error.message; m.className='msg err'; m.style.display='block'; return; }
+      loadExams();
+    });
+  });
+  Array.prototype.forEach.call(host.querySelectorAll('[data-pebubble]'), function(b){ b.addEventListener('click', function(){
+    if(typeof SWPortal==='undefined'){ alert('Bubble-sheet module (sa-sw-portal.js) did not load. Hard-refresh the page.'); return; }
+    SWPortal.open(b.getAttribute('data-pebubble'), b.getAttribute('data-petitle'));
+  }); });
+  Array.prototype.forEach.call(host.querySelectorAll('[data-pedel]'), function(b){ b.addEventListener('click', function(){
+    if(!confirm('Delete this paper exam, its bubble sheets and the scores recorded from them? This cannot be undone.')){ return; }
+    sb.from('sa_attempts').delete().eq('exam_id',b.getAttribute('data-pedel')).then(function(){
+      return sb.from('sa_exams').delete().eq('id',b.getAttribute('data-pedel'));
+    }).then(function(r){ if(r && r.error){ alert(r.error.message); } loadExams(); });
+  }); });
+}
 function loadExams(){
   sb.from('sa_exams').select('*').eq('course_id',State.teachCourseId).order('created_at',{ascending:false}).then(function(res){
-    var rows=res.data?res.data:[];
+    var allRows=res.data?res.data:[];
+    try{ loadPaperExams(allRows); }catch(_pe){}
+    var rows=allRows.filter(function(e){ return !e.is_manual; });
     if(rows.length===0){ $('examList').innerHTML='<div class="card empty">No exams yet. Use “Assemble exam” to build a midterm or final from the item bank.</div>'; return; }
     var html='<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Title</th><th>Kind</th><th>Items</th><th>Points</th><th>Status</th><th></th></tr></thead><tbody>';
     rows.forEach(function(e){
@@ -7307,16 +7357,16 @@ function loadMyExams() {
     var titleById = {}; rows.forEach(function(r){ titleById[r.course_id] = r.sa_courses ? r.sa_courses.title : 'Course'; });
     if (courseIds.length === 0) { host.innerHTML = '<div class="card empty">You are not enrolled in a course with exams yet. Join a course from Home.</div>'; return; }
     Promise.all([
-      sb.from('sa_exams').select('id,course_id,kind,title,total_points,time_limit_minutes,instructions,item_ids,is_published,max_attempts,shuffle_questions,attempt_scoring,opens_at,closes_at,proctored,camera_mode,random_per_student,random_recipe').in('course_id', courseIds).eq('is_published', true).order('created_at',{ascending:true}),
+      sb.from('sa_exams').select('id,course_id,kind,title,total_points,time_limit_minutes,instructions,item_ids,is_published,max_attempts,shuffle_questions,attempt_scoring,opens_at,closes_at,proctored,camera_mode,random_per_student,random_recipe,is_manual').in('course_id', courseIds).eq('is_published', true).order('created_at',{ascending:true}),
       sb.from('sa_attempts').select('exam_id,item_id,points_earned,graded_at,submitted_value').eq('student_id', uid).not('exam_id','is',null),
       sb.from('sa_accommodations').select('course_id,time_multiplier,extra_attempts').eq('student_id', uid)
     ]).then(function(r) {
       var exams = r[0].data ? r[0].data : [];
-      exams = exams.filter(function(e){ return e.kind==='midterm' || e.kind==='final'; });
+      exams = exams.filter(function(e){ return (e.kind==='midterm' || e.kind==='final') && !e.is_manual; });
       var attempts = r[1].data ? r[1].data : [];
       var accoms = r[2].data ? r[2].data : [];
       var accomByCourse = {}; accoms.forEach(function(a){ accomByCourse[a.course_id]=a; });
-      if (exams.length === 0) { host.innerHTML = '<div class="card empty">No exams have been assigned yet.</div>'; return; }
+      if (exams.length === 0) { host.innerHTML = '<div class="card empty">No exams have been assigned yet.</div>'; if (window.SWPortal && SWPortal.studentSection) { SWPortal.studentSection(host); } return; }
       // Per-student rescheduling. Without this the student sees the CLASS dates
       // and is told the exam is closed even after the instructor moved it for
       // them. Fails open: no overrides table, or no row, means class dates.
@@ -7429,6 +7479,7 @@ function loadMyExams() {
           '<div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end;">' + statusHtml + action + '</div></div>';
       });
       host.innerHTML = html;
+      if (window.SWPortal && SWPortal.studentSection) { SWPortal.studentSection(host); }
       Array.prototype.forEach.call(host.querySelectorAll('[data-review]'), function(b) {
         b.addEventListener('click', function() { openExamReview(b.getAttribute('data-review')); });
       });
