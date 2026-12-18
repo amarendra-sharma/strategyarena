@@ -523,14 +523,14 @@
 <script src="mn-course-files.js?v=1" data-fam="sa" data-client="sb"></script>
 <script src="mn-proctor.js"></script>
 <script src="sheetwise-core.js?v=sasw1"></script>
-<script src="sa-sw-portal.js?v=sasw1"></script>
+<script src="sa-sw-portal.js?v=sasw2"></script>
 <script src="mn-selfstudy.js?v=qcam1"></script>
 <script>
 /* ====================================================================
    CONFIG
    ==================================================================== */
 var SUPABASE_URL = 'https://qgelvmefyexyzpwqupev.supabase.co';
-var SA_BUILD = 'gametheory-2026-12-sheetwise';
+var SA_BUILD = 'gametheory-2026-12-ta-announce';
 var SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFnZWx2bWVmeWV4eXpwd3F1cGV2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA0NDY5ODAsImV4cCI6MjA5NjAyMjk4MH0.AR55GBLefKHfs9ncWWzEFks_VISPjJtbW8SezyjM3lc';
 var sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 // Shared MacroNations proctoring engine. Point it at StrategyArena's existing
@@ -1124,7 +1124,8 @@ var STAFF_VIEW_PERM = {
   gradebook:   'gradebook',
   assignments: 'assignments',
   grading:     'grade',
-  analytics:   'view_work'
+  analytics:   'view_work',
+  announce:    'announce'
 };
 
 // True if the signed-in user is staff on ANY course with this permission.
@@ -1139,6 +1140,7 @@ function staffCan(perm){
     if(perm==='assignments' && r.can_view_assignments !== false){ return true; }
     if(perm==='grade'       && r.can_grade){ return true; }
     if(perm==='view_work'   && r.can_view_work){ return true; }
+    if(perm==='announce'    && r.can_announce){ return true; }
   }
   return false;
 }
@@ -1485,6 +1487,12 @@ function emailStudents(subject, body){
     window.location.href=mailto;
   });
 }
+// The course owner (or an admin) can delete any announcement; a TA with
+// "post announcements" only their own.
+function annCanDelete(a){
+  if(State.role==='instructor' || State.role==='admin'){ return true; }
+  return !!(a && State.user && String(a.created_by)===String(State.user.id));
+}
 function loadAnnounceList(){
   sb.from('sa_announcements').select('*').eq('course_id',State.teachCourseId).order('created_at',{ascending:false}).then(function(r){
     var rows=r.data?r.data:[];
@@ -1497,7 +1505,7 @@ function loadAnnounceList(){
           '<div style="flex:1;"><div style="font-size:14px;font-weight:600;color:var(--text-bright);">'+esc(a.title)+'</div>'+
           '<div style="font-size:13px;color:var(--text-muted);margin-top:3px;white-space:pre-wrap;">'+esc(a.body)+'</div>'+
           '<div style="font-size:11px;color:var(--text-subtle);margin-top:4px;">'+esc(when)+'</div></div>'+
-          '<button class="btn btn-danger btn-sm" data-delann="'+a.id+'">Delete</button></div></div>';
+          (annCanDelete(a) ? '<button class="btn btn-danger btn-sm" data-delann="'+a.id+'">Delete</button>' : '')+'</div></div>';
     });
     html+='</div>';
     $('annList').innerHTML=html;
@@ -2026,6 +2034,7 @@ function openTeachingTeam(courseId){
         '<label style="font-size:12px;color:var(--text-muted);"><input type="checkbox" id="ttGrade" checked> can grade</label>'+
         '<label style="font-size:12px;color:var(--text-muted);"><input type="checkbox" id="ttDeadlines"> can reschedule</label>'+
         '<label style="font-size:12px;color:var(--text-muted);"><input type="checkbox" id="ttItems"> can edit questions</label>'+
+        '<label style="font-size:12px;color:var(--text-muted);"><input type="checkbox" id="ttAnnounce"> can post announcements</label>'+
         '<button class="btn btn-primary btn-sm" id="ttAdd">Add</button>'+
       '</div>'+
       '<div id="ttMsg" style="font-size:12px;margin-top:7px;"></div>'+
@@ -2039,7 +2048,18 @@ function openTeachingTeam(courseId){
     if($('ttAdd')){ $('ttAdd').disabled=true; }
   }
 
+  var annOf={};
+  function setAnnounce(uid, on){
+    return sb.from('sa_course_staff').update({ can_announce: !!on }).eq('course_id', courseId).eq('user_id', uid)
+      .then(function(u){ return (u && u.error) ? String(u.error.message||u.error) : null; }, function(e){ return String(e&&e.message?e.message:e); });
+  }
   function load(){
+    sb.from('sa_course_staff').select('user_id,can_announce').eq('course_id', courseId).then(function(a){
+      annOf={}; ((a && !a.error && a.data) || []).forEach(function(x){ annOf[x.user_id]=!!x.can_announce; });
+      loadList();
+    }, function(){ annOf={}; loadList(); });
+  }
+  function loadList(){
     sb.rpc('sa_list_course_staff',{p_course_id:courseId}).then(function(r){
       if(r && r.error){ notInstalled(); return; }
       var rows=(r && r.data)?r.data:[];
@@ -2053,13 +2073,25 @@ function openTeachingTeam(courseId){
         if(m.can_grade){ perms.push('grade'); }
         if(m.can_manage_deadlines){ perms.push('reschedule'); }
         if(m.can_edit_items){ perms.push('edit questions'); }
+        if(annOf[m.user_id]){ perms.push('announcements'); }
         h+='<tr><th scope="row" style="font-weight:400;"><div style="font-size:13px;">'+esc(m.email||m.user_id)+'</div>'+
            '<div style="font-size:11px;color:var(--text-subtle);">'+esc(m.role_label||'TA')+'</div></th>'+
            '<td style="font-size:12.5px;">'+esc(perms.join(', ')||'nothing')+'</td>'+
-           '<td><button class="btn btn-danger btn-sm" data-tt-rm="'+esc(m.user_id)+'">Remove</button></td></tr>';
+           '<td style="white-space:nowrap;"><button class="btn btn-ghost btn-sm" data-tt-ann="'+esc(m.user_id)+'" data-on="'+(annOf[m.user_id]?'1':'0')+'">'+(annOf[m.user_id]?'Stop announcements':'Allow announcements')+'</button> '+
+           '<button class="btn btn-danger btn-sm" data-tt-rm="'+esc(m.user_id)+'">Remove</button></td></tr>';
       });
       h+='</tbody></table></div>';
       $('ttBody').innerHTML=h;
+      Array.prototype.forEach.call(ov.querySelectorAll('[data-tt-ann]'), function(b){
+        b.addEventListener('click', function(){
+          b.disabled=true;
+          setAnnounce(b.getAttribute('data-tt-ann'), b.getAttribute('data-on')!=='1').then(function(err){
+            var msg=$('ttMsg');
+            if(err){ b.disabled=false; msg.style.color='#FB7185'; msg.textContent='Could not change announcements: '+err; return; }
+            load();
+          });
+        });
+      });
       Array.prototype.forEach.call(ov.querySelectorAll('[data-tt-rm]'), function(b){
         b.addEventListener('click', function(){
           if(!window.confirm('Remove this person from the teaching team? They will lose access to this course immediately.')){ return; }
@@ -2086,7 +2118,16 @@ function openTeachingTeam(courseId){
       msg.style.color = out.indexOf('No account')===0 ? '#FBBF24' : '#34D399';
       msg.textContent=out;
       $('ttEmail').value='';
-      load();
+      var wantAnn = $('ttAnnounce') && $('ttAnnounce').checked;
+      if(!wantAnn || out.indexOf('No account')===0){ load(); return; }
+      sb.rpc('sa_list_course_staff',{p_course_id:courseId}).then(function(lr){
+        var who=null; ((lr && lr.data) || []).forEach(function(m){ if(String(m.email||'').toLowerCase()===em.toLowerCase()){ who=m.user_id; } });
+        if(!who){ load(); return; }
+        setAnnounce(who, true).then(function(err){
+          if(err){ msg.style.color='#FB7185'; msg.textContent=out+' (Could not allow announcements: '+err+')'; }
+          load();
+        });
+      }, function(){ load(); });
     }, function(e){ $('ttAdd').disabled=false; msg.style.color='#FB7185'; msg.textContent=String(e&&e.message?e.message:e); });
   });
 }
